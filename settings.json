@@ -60,11 +60,6 @@
     ],
     "defaultMode": "auto"
   },
-  "enabledPlugins": {
-    "clangd-lsp@claude-plugins-official": true
-  },
-  "theme": "dark",
-  "skipWorkflowUsageWarning": true,
   "hooks": {
     "Stop": [
       {
@@ -78,24 +73,24 @@
     ],
     "PermissionRequest": [
       {
+        "matcher": "Bash|PowerShell|Edit|MultiEdit|Write|NotebookEdit",
         "hooks": [
           {
             "type": "command",
             "command": "cfp hook --platform=claude"
           }
-        ],
-        "matcher": "Bash|PowerShell|Edit|MultiEdit|Write|NotebookEdit"
+        ]
       }
     ],
     "PreToolUse": [
       {
+        "matcher": "AskUserQuestion",
         "hooks": [
           {
             "type": "command",
             "command": "cfp hook --platform=claude"
           }
-        ],
-        "matcher": "AskUserQuestion"
+        ]
       }
     ],
     "UserPromptSubmit": [
@@ -109,5 +104,11 @@
         ]
       }
     ]
-  }
+  },
+  "enabledPlugins": {
+    "clangd-lsp@claude-plugins-official": true
+  },
+  "tui": "default",
+  "skipWorkflowUsageWarning": true,
+  "theme": "dark"
 }

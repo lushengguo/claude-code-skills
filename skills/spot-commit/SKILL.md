@@ -1,31 +1,36 @@
 ---
 name: spot-commit
-description: Commit changes to the spot repository, handling the cpp-infra submodule first, running clang-format, and flagging anything unsuitable.
+description: Commit changes to the spot repository, running clang-format and flagging anything unsuitable.
 ---
 
 # Spot Commit
 
-提交 spot 仓库的改动。严格遵守子模块顺序、格式化、脏文件审查流程。
+提交 spot 仓库的改动。流程: 审查脏文件 → clang-format → 提交。
+
+## 背景
+
+`cpp-infra/` 曾经是 git submodule,2026-09-23 并入 spot 成为普通目录
+(见 `spot/docs/adr/0004-infra-merged-into-spot.md`)。所以**不再有"先提交子模块"这一步** ——
+改 `cpp-infra/` 就跟改 `strategy/` 一样。
+
+仓库里只剩一个子模块 `dev/trade_py`(很少变动)。它若有改动,仍按子模块流程先提交它。
 
 ## 流程
 
-### 1. 检查子模块改动
+### 1. 检查改动
 
 ```bash
-cd cpp-infra && git status --short && git diff --stat HEAD
-```
-
-如果 cpp-infra 有未提交的改动（包括 untracked 文件），**必须先提交子模块**，再提交 spot。
-
-### 2. 检查 spot 层改动
-
-```bash
+cd /kcex/cpp/spot
 git status --short && git diff --stat HEAD
 ```
 
-注意 `m cpp-infra` 这条——它表示子模块指针变了，提交 spot 时必须包含。
+顺带看一眼唯一的子模块:
 
-### 3. 审查脏文件
+```bash
+git submodule status        # 行首是 '-' 或 '+' 或 'U' 才需要处理
+```
+
+### 2. 审查脏文件
 
 逐个检查所有 modified / untracked 文件。对于每个文件判断：
 
@@ -37,20 +42,25 @@ git status --short && git diff --stat HEAD
 - 让用户决定：加到 `.gitignore` 还是删掉
 - 用户确认后再继续
 
-### 4. clang-format
+**注意**: 仓库里可能同时有别的会话正在写的文件。不确定来源的文件
+(尤其是 untracked 的)先问用户,不要默默捎带。
 
-格式化所有 C++ 文件（排除 build 目录和第三方代码）：
+### 3. clang-format
+
+格式化 C++ 文件（排除第三方代码和构建产物）：
 
 ```bash
-find . -name "*.cpp" -or -name "*.hpp" | grep -v _deps | grep -v build | xargs clang-format -i
+cd /kcex/cpp/spot
+find . \( -name "*.cpp" -o -name "*.hpp" \) \
+  -not -path "*/_deps/*" -not -path "*/build*" \
+  | xargs clang-format -i
 ```
 
-格式化后重新检查 `git diff`——如果有纯格式变动，无需和用户确认, 直接继续。
+格式化后重新检查 `git diff` —— 如果有纯格式变动，无需和用户确认, 直接继续。
 
-### 5. 提交子模块
+### 4. 提交
 
 ```bash
-cd cpp-infra
 git add <改动文件>
 git commit -m "<描述>"
 ```
@@ -58,56 +68,44 @@ git commit -m "<描述>"
 commit message 规范：
 - 格式: `type(scope): summary`
 - type: `feat` / `fix` / `refactor` / `test` / `chore` / `docs`
-- scope: 用子模块里的目录或模块名，如 `infra` / `tests`
+- scope: 目录或模块名，如 `infra` / `adapters` / `strategy` / `config` / `tests` / `build`
 - summary: 中文，简要描述改了什么
-- 结尾加 `Co-Authored-By: Claude <noreply@anthropic.com>`
 
 例如:
 ```
 fix(infra): 修复 ssl::stream reactor 泄漏导致 io_context::run() 挂死
-
-Co-Authored-By: Claude <noreply@anthropic.com>
 ```
 
-如果改动涉及多个独立主题，建议拆成多个 commit。
+**正文要写"为什么"**, 不只是"改了什么" —— 本仓库的既有提交都是这个风格, 值得对齐。
+如果改动涉及多个独立主题，拆成多个 commit。
 
-### 6. 提交 spot
-
-```bash
-cd /kcex/cpp/spot
-git add <改动文件> cpp-infra
-git commit -m "<描述>"
-```
-
-commit message 规范同上，scope 用 spot 层的模块名，如 `adapters` / `config` / `strategy` / `tests`。
-
-**必须包含 `cpp-infra` 子模块指针更新**（`git add cpp-infra`）。
-
-### 7. 最终检查
+### 5. 最终检查
 
 ```bash
 git status
 git log --oneline -3
+git status -sb | head -1     # 确认领先远端的提交数
 ```
 
-确认：
-- 没有遗漏的 dirty 文件
-- 子模块 commit 和 spot commit 都在历史里
-- 子模块指针指向正确的 commit
+确认没有遗漏的 dirty 文件。
+
+**验证由 `.git/hooks/pre-push` 负责**(推送时自动跑 `--run-unit-test`, 那是
+`-O2 + ASan/UBSan` 的完整档)。本地迭代用 `./build.sh debug --fast-test`,
+不要为了提交单独跑全量验证 —— 很慢且不给出额外信息。
 
 ## 异常处理
 
 | 情况 | 处理方式 |
 |------|---------|
-| 子模块有未提交改动但 spot 没有 | 仍然提交子模块，然后更新 spot 的子模块指针 |
 | 有不该提交的文件 | 停下来让用户决定 |
-| clang-format 产生了纯格式 diff | 告诉用户有多少格式变动，确认是否继续 |
-| 子模块有 merge conflict 标记 | 停下来让用户先解决 |
+| untracked 文件来源不明(可能是别的会话的) | 停下来问用户, 不要自己判断 |
+| clang-format 产生了纯格式 diff | 直接继续, 无需确认 |
+| 子模块 `dev/trade_py` 有 merge conflict 标记 | 停下来让用户先解决 |
 | commit message 不确定怎么写 | 把改动的文件列表和 diff 摘要给用户，让用户写 message |
 
 ## 规则
 
-- **不管改动来源**——不管是之前对话改的、用户自己改的、还是其他会话改的，只要是 dirty 且适合提交的，都要提交
-- **子模块必须先提交**——否则 spot 的 commit 会指向一个不存在的子模块 commit
-- **不要默默跳过**——有异议的文件停下来，不要自己做决定
+- **不管改动来源**——之前对话改的、用户自己改的、其他会话改的, 只要确认该提交就提交
+- **不确定就问**——有异议的文件停下来，不要自己做决定
 - **不要 force push**——永远不用 `--force`
+- **不要顺手改无关的东西**——每一行改动都要能追溯到本次任务
