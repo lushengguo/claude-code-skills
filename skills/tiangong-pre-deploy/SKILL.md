@@ -1,6 +1,6 @@
 ---
 name: tiangong-pre-deploy
-description: 用天工 (Tiangong Ops Platform) 把 KCEX spot 做市应用发布到 pre 预发环境, 触发构建 + 批量发布所有单元。默认用 develop 分支最新 commit, 如果该 commit 在远端打了 tag 就用最新的 tag 构建。默认只发 spot-main / spot-far; **USDC 那两组默认不发**, 必须显式 --include-usdc 且先与用户确认。也记了同平台上"单实例应用"(没有应用单元的)该走哪条发布接口、pod 日志与逐阶段详情这些只读接口在哪、以及这个账号的权限边界。
+description: 用天工 (Tiangong Ops Platform) 把 KCEX spot 做市应用发布到 pre 预发环境, 触发构建 + 批量发布所有单元。默认用 develop 分支最新 commit, 如果该 commit 在远端打了 tag 就用最新的 tag 构建。默认只发 spot-main / spot-far; **USDC 那两组默认不发**, 必须显式 --include-usdc 且先与用户确认。登录自 2026-12-03 起需要过一道图形验证码, 走"取图 -> 带答案重跑"两步。也记了同平台上"单实例应用"(没有应用单元的)该走哪条发布接口、pod 日志与逐阶段详情这些只读接口在哪、以及这个账号的权限边界。
 ---
 
 # 天工 pre 发布
@@ -34,7 +34,8 @@ tag 的形状由平台约束: `validation.tagPattern = ^v[0-9]+(?:\.[0-9]+){1,3}
 | 项 | 值 |
 |---|---|
 | 平台 | `https://tiangong.infra-tool.com` |
-| 接口前缀 | `/api/v1`, cookie 认证 (`/auth/login` -> `/auth/mfa/verify`) |
+| 接口前缀 | `/api/v1`, cookie 认证 (`/auth/login/captcha` + `captcha/verify` -> `/auth/login` -> `/auth/mfa/verify`) |
+| 会话 | 登录成功后 cookie 有效 24h, 存在 `scripts/.session.json`; 只读/发布命令会自动复用, 过期才重新登录 |
 | 出网方式 | 本容器到 `172.20.x` **没有路由**, 只能走 Docker 宿主代理 `192.168.65.1:3128` |
 | gitlab | 直连 (ssh), 不需要代理 |
 | 账号 | `vito.lo`, 权限 `writableEnvironmentScopes = [pre, test]` |
@@ -42,12 +43,14 @@ tag 的形状由平台约束: `validation.tagPattern = ^v[0-9]+(?:\.[0-9]+){1,3}
 
 目标应用:
 
-| 应用 | job | pre deploy | 单元数 | 默认发? |
+| 应用 | job | pre deploy | 单元数 (2026-12-03 快照) | 默认发? |
 |---|---|---|---|---|
-| `kcex-market-maker-spot-main` | 15 | 29 | 5 | ✅ |
-| `kcex-market-maker-spot-far` | 14 | 27 | 5 | ✅ |
-| `kcex-market-maker-spot-usdc-main` | 17 | 33 | 3 | ❌ 必须 `--include-usdc` |
-| `kcex-market-maker-spot-usdc-far` | 16 | 31 | 3 | ❌ 必须 `--include-usdc` |
+| `kcex-market-maker-spot-main` | 15 | 29 | 21 | ✅ |
+| `kcex-market-maker-spot-far` | 14 | 27 | 21 | ✅ |
+| `kcex-market-maker-spot-usdc-main` | 17 | 33 | 2 | ❌ 必须 `--include-usdc` |
+| `kcex-market-maker-spot-usdc-far` | 16 | 31 | 2 | ❌ 必须 `--include-usdc` |
+
+单元数只是快照 (b 组实验加过单元); 脚本不写死, 每次都按平台返回的全量单元发布。
 
 ### 🔒 不发 USDC（硬规则, 2026-10-06 用户拍板）
 
@@ -86,12 +89,44 @@ shell 就会一直停在 `heredoc>` 等你输入, 整段命令**一行都不会�
 `TG_TOTP_SECRET` 等同于第二因素本身, 不要进 git, 不要外发。
 想临时用别的账号, 直接 `TG_USER=xxx TG_PASS=yyy TG_TOTP_SECRET=zzz python3 ...` 覆盖即可。
 
+## 登录: 图形验证码两步流程 (2026-12-03 起)
+
+平台在密码登录前加了一道 **3x3 选物图形验证码**, 脚本走两步:
+
+```bash
+T=/root/.claude/skills/tiangong-pre-deploy/scripts/tiangong_pre_deploy.py
+python3 $T login                 # 1) 取验证码: 存图后以**退出码 2**结束
+python3 $T login --captcha-answer 3,8   # 2) 看图答案重跑: 验码 -> 密码 -> TOTP
+```
+
+第一跑会在 `scripts/` 下写两张图:
+
+- `captcha_grid.png` — 九宫格, 格子按行优先编号 1..9;
+- `captcha_ref.png` — 参考物。
+
+**看图动作由 agent 的视觉能力完成**: Read 这两张图, 找出格子里**形状**与参考物相同的
+所有格子 (忽略颜色/大小/旋转), 把编号逗号分隔传给 `--captcha-answer` (顺序随意, 脚本会
+排序去重)。例如参考物是鱼, 格子里 3 和 8 是鱼 -> `--captcha-answer 3,8`。
+
+要点:
+
+- **每个子命令都接受 `--captcha-answer`。** 任何命令因验证码退出 2, 都可以原样加这个
+  参数重跑 (`deploy --captcha-answer ...` 也行, 答案在自动登录时被消费)。
+- 验证码是**一次性挑战**, 绑在上次取图时的 cookie 上 (存在 `.session.json`)。重新取图
+  会作废旧挑战, 按最新两张图作答。
+- 答案错了不会锁账号 (实测 `failures: 0`), 脚本会再取一张新图并退出 2, 重新看即可。
+- **没有 API token 后门**: 翻过前端 asset, 平台只提供这条验证码链路, 不存在个人令牌之类
+  的自动化口子。别去绕, 走这条正路。
+- 登录成功后 cookie 管 24h; 这期间 `status` / `apps` / `ref` / `deploy` 都自动复用, 不会
+  再问验证码。只有 GET `/jobs` 返回非 200 时才会触发重新登录。
+
 ## 命令
 
 ```bash
 T=/root/.claude/skills/tiangong-pre-deploy/scripts/tiangong_pre_deploy.py
 
 python3 $T login                 # 登录并缓存会话 (cookie 存在 scripts/.session.json)
+                                 # 退出码 2 = 需要看验证码图, 见上一节
 python3 $T ref                   # 只算不发: 看这次会用哪个 ref 构建
 python3 $T apps                  # 列出目标应用和各自的 pre deploy (四个都列)
 python3 $T status                # 看当前每个单元跑的是什么镜像 + 最近批次
@@ -131,6 +166,7 @@ python3 $T deploy --include-usdc --dry-run   # 只有显式开口才会带上 US
 - 批次状态: `排队中` -> `构建中` -> (`成功` / `失败`)。`status` 命令看最近 3 个批次。
 - 想看单个单元的构建日志: 走网页 `应用详情 -> 任务详情`, 或
   `GET /jobs/<jobId>/deploys/<deployId>/runs/<runId>`。脚本目前不拉日志。
+- 登录退出码 2 -> 不是失败, 是让你看验证码图后带答案重跑 (见「登录」一节)。
 - 登录失败且确认密码没错 -> `TG_TOTP_SECRET` 过期了, 重新从 2FA 二维码解一次。
 - `git ls-remote failed` -> 到 gitlab 的 ssh 不通, 这条和平台代理是两条独立链路。
 
@@ -194,5 +230,6 @@ pre 跑某条链路, 只能改镜像的 CMD。
   但第一次如果已经跑完就不会拦)。
 - **USDC 默认不发** —— 守门在脚本里 (`check_usdc_allowed`), 不靠自觉。
   只点名不带 `--include-usdc` 会被直接拒绝, 一个批次都不提交。
-- 单测只覆盖纯逻辑 (`test_tiangong_pre_deploy.py`, 64 个用例, 含 9 条 USDC 守门)。HTTP 层
-  没有被 mock —— 靠实跑验收, mock 出来的"通过"只是自欺欺人。
+- 单测 (`test_tiangong_pre_deploy.py`, 75 个用例) 覆盖纯逻辑 + 参数接线: 9 条 USDC 守门、
+  ref 解析, 以及 3 条验证码接线回归 (曾出现 `--captcha-answer` 解析了却没传给 `Api`)。
+  HTTP 层本身没有被 mock —— 靠实跑验收, mock 出来的"通过"只是自欺欺人。

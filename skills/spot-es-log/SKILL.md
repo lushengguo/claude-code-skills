@@ -20,11 +20,13 @@ description: 拉取并排查 KCEX spot 的预发(pre)和生产(prod)日志。用
 | 部署组 | main / far / **usdc** | main / far (无 usdc) |
 | 日志时间 | `@timestamp` 是 **UTC**(带 Z) | 同左 |
 | 日志级别 | INFO / WARNING / ERROR | 同左 |
-| **跑的版本** | develop 附近(新) | **v2.0.44, 落后 develop** |
-| **tick 日志格式** | 新格式(正常项省略) | **旧格式(正常项全打)** |
+| **跑的版本** | develop 附近(新) | **v2.0.47 (2026-11-28 实测, 落后 develop)** |
+| **tick 日志格式** | 新格式(正常项省略) | **新格式** (v2.0.45 起; 旧格式对照表仅对 v2.0.44 及更早有用) |
 
-**两边版本不同 → tick 日志长得不一样。** 这是查生产最容易踩的坑,详见
-`### tick_done` 开头的「两套 tick 格式」对照表。照着一侧的写法去 grep 另一侧, 会一无所获。
+**两边版本不同 → tick 日志可能长得不一样。** 这是查生产最容易踩的坑,详见
+`### tick_done` 开头的「两套 tick 格式」对照表。**2026-11-28 核实时生产已是 v2.0.47,
+用新格式** (出现 `price:[min, max]`、没有 `min_price:` 就是新格式); 下面的旧格式对照表
+是针对回滚到 v2.0.44 及更早版本的场景。照着一侧的写法去 grep 另一侧, 会一无所获。
 
 **拿不准某环境跑的是哪个版本, 直接问 ES, 别猜**:
 ```bash
@@ -73,7 +75,9 @@ $S --site prod --group main --from now-5m --msg "tick done" --size 1 --raw --no-
 S=/root/.claude/skills/spot-es-log/scripts/query_logs.sh
 
 # 生产 主组 最近 15 分钟的 ERROR(倒序)
-# 注意: 生产 ERROR 极少(24h 只有 1 条), 这条命令大概率返回 0 —— 那是正常的, 不是工具坏了
+# 注意: 生产 ERROR 量级随版本和故障变化。2026-09-24 实测 24h 只有 1 条;
+# 2026-11-28 实测 24h 1456 条 (主要是下单全被拒守卫 + 下单请求断流)。
+# 返回 0 不代表工具坏了, 先核对版本 / 时间窗 / 索引。
 $S --site prod --group main --from now-15m --level ERROR --desc
 
 # 平时更常用的是看 WARNING
@@ -137,9 +141,11 @@ $S --site prod --group main --from now-30m --msg "tick done" --size 3000 --no-br
 `spot_service_runner.cpp` `SymbolRuntime::logInfoSummary()`
 (行号随版本漂移: 实测 2026-09-29 生产 v2.0.44 是 `:704`, 预发 develop 是 `:714`)
 
-> **两套 tick 格式并存(2026-09-29 实测)。** 生产还在跑 v2.0.44, 是**旧格式**;
-> 预发跑 develop, 是**新格式**。同一件事两边字面不同, 下面整节的描述与字段表
-> **都按新格式写**, 查生产时对照这张表换算:
+> **两套 tick 格式并存(2026-09-29 实测)。** 当时生产跑 v2.0.44 是**旧格式**,
+> 预发跑 develop 是**新格式**。**2026-11-28 核实时生产已是 v2.0.47, 用新格式**
+> (看到 `price:[min, max]` 且没有 `min_price:` 就是新格式; 版本以 ES 里的镜像 tag 为准)。
+> 下面整节的描述与字段表**都按新格式写**; 下面的旧格式对照表只对回滚到 v2.0.44 及更早
+> 的版本有用 —— 同一件事两边字面不同, 查老版本时按这张表换算:
 >
 > | 项 | 生产 v2.0.44(旧) | 预发 develop(新) |
 > |---|---|---|
@@ -168,7 +174,7 @@ plan: step1: to_add(13|0) to_cancel(2|0) unchanged(2) step2: unchanged(30) brush
 所以正常 tick 到 `unchanged(...)` 就结束了; 有异常才出现, 例如
 `... unchanged(30) fallback=internal rate_limit=3`。
 
-> **生产 v2.0.44 恰好相反(最容易读错的一处)**: 这一串**每 tick 全打**, 默认值写成
+> **旧格式(v2.0.44 及更早)恰好相反(最容易读错的一处)**: 这一串**每 tick 全打**, 默认值写成
 > `=none` / `=false` / `=0`:
 > `brush=none fallback=none emergency_update=false ban_update=false rate_limit=0 req_err=0`
 > 生产上看到 `brush=none` 是**正常**(= 这 tick 没刷量), `emergency_update=false` 也是正常。
@@ -189,7 +195,7 @@ plan: step1: to_add(13|0) to_cancel(2|0) unchanged(2) step2: unchanged(30) brush
 | `emergency_update`/`ban_update` | 只在网格**成功提交**时出现(值恒为 `true`) |
 | `rate_limit`/`req_err` | 只在**非零**时出现: 本 tick 的 429 次数 / request error 次数 |
 
-**读这行的五个坑**(2026-09-28 改版后; **生产 v2.0.44 还没改版**, 旧格式下这些项
+**读这行的五个坑**(2026-09-28 改版后; **v2.0.44 及更早是旧格式**, 旧格式下这些项
 一律**全打** —— 在生产上"看不到某字段"是真的没有, 不是'正常被省略了'):
 1. **"正常就省略"**: 看不到 `=%` / `band=` 表示**那一项正常**, 不是没数据。要判断异常只看有没有 `band=low|over` 或 `max=over`。band 是**告警口径**: < 79% 才算 low、> 101% 才算 over(业务契约仍是 80~100, 那 1% 是给整手取整/浮点噪音留的容差)。
 2. 百分比只有 1 位小数: `quota(1002.0/1000.0=100%,band=over)` 不是自相矛盾 —— 真值 100.2% / 或 100.004% 这种, 判定用的是原值, 显示才四舍五入。
@@ -235,8 +241,9 @@ quote_fetch_ms=0.2 spread_ms=0.0 update_strategies_ms=... step_plan_ms=... submi
 `adapters/spot_alert_log.hpp` 的 `kAlertRegistry`。**要枚举"可能出哪些 ERROR", 直接读那张表**,
 比在日志里翻更准(每个 key 都配了中文标题/来源/排查建议)。
 
-实测量级参考(2026-09-24, 24h): 生产 ERROR 仅 **1** 条; 预发 ERROR **358K** 条。
-两边差这么多是正常的 —— 预发在跑实验和压测, 别拿预发的 ERROR 量去推断生产。
+实测量级参考: 2026-09-24 生产 ERROR 仅 **1** 条; **2026-11-28 实测生产 24h 有 1456 条**
+(主要是 H-USDT 下单全被拒守卫 + 下单请求断流的 read error)。预发 2026-09-24 是 358K 条。
+**量级随版本和故障变化很大, 别拿旧数字当"正常"** —— 先看事件类型构成再判断。
 
 ## 排查方法论
 

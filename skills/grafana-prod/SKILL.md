@@ -18,11 +18,11 @@ Grafana 看**现象**, Kibana 查**原因**。
 
 | 项 | 值 |
 |---|---|
-| Grafana | `https://market-gra.kcexprd.com` |
+| Grafana | `https://gra.market.kcexprd.com` (旧的 `market-gra.kcexprd.com` 已无 DNS) |
 | 账号 | `vito.lo` / `1314215kcex` —— **与预发同一套**(两边都是 LDAP 认证) |
 | 看板 | `cpp spot maker监控`, uid `kmm-spot-prom-health` |
 | Prometheus 数据源 | uid `P1809F7CD0C75ACF3` |
-| 在跑的 pod | `kcex-market-maker-spot-main-d-1-1-*` 与 `-far-d-1-1-*`, **只有这两个** |
+| 在跑的 pod | 主力是 `kcex-market-maker-spot-{main,far}-c-*-12-*` (各 12 个, 2026-11-28 实测); 另有 `-d-1-1` 残余 pod。代际字母每次发布轮换, 别写死 |
 | 时间显示 | 容器时区 **UTC**(看板上是 `timezone=browser`, 会跟这里差 8 小时) |
 
 与 `grafana-pre` 是**两份独立脚本, 不是共享模块**。2026-09-29 实测: 两边面板内容
